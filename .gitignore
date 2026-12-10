@@ -1,0 +1,27 @@
+# Compilación y configuración local de Rust
+rust/target/
+rust/.cargo/config.toml
+
+# Respaldo local de la versión anterior (Python 3.0) y notas internas del vault
+PunteroDidactico.pyw
+puntero_*.py
+piezas_interfaz.py
+pruebas/prueba_puntero.py
+licencias/Python.txt
+licencias/Pillow.txt
+licencias/Tcl_Tk.txt
+LEEME_PunteroDidactico.md
+Crear acceso directo.bat
+crear_acceso.ps1
+
+# Artefactos temporales, cachés e instaladores compilados
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.log
+*.tmp
+*.lnk
+dist/
+empaquetado/
+Output/
