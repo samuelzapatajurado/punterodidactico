@@ -18,7 +18,7 @@ const LANG_ES: u32 = 0x0C0A;
 const MANIFIESTO: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
   <assemblyIdentity
-    version="4.0.0.0"
+    version="4.1.0.0"
     processorArchitecture="amd64"
     name="SamuelZapataJurado.PunteroDidactico"
     type="win32"/>
@@ -163,12 +163,12 @@ fn construir_version_info() -> Vec<u8> {
     let pares = [
         ("CompanyName", "Samuel Zapata Jurado"),
         ("FileDescription", "Puntero láser, marcador, resaltador y lupa para dar clase"),
-        ("FileVersion", "4.0.0.0"),
+        ("FileVersion", "4.1.0.0"),
         ("InternalName", "PunteroDidactico"),
         ("LegalCopyright", "Copyright (c) 2026 Samuel Zapata Jurado (MIT)"),
         ("OriginalFilename", "PunteroDidactico.exe"),
         ("ProductName", "PunteroDidactico"),
-        ("ProductVersion", "4.0.0"),
+        ("ProductVersion", "4.1.0"),
     ];
 
     let mut cadenas = Vec::new();
@@ -191,9 +191,9 @@ fn construir_version_info() -> Vec<u8> {
     let mut ffi = Vec::with_capacity(52);
     ffi.extend_from_slice(&0xFEEF_04BDu32.to_le_bytes()); // dwSignature
     ffi.extend_from_slice(&0x0001_0000u32.to_le_bytes()); // dwStrucVersion
-    ffi.extend_from_slice(&((4u32 << 16) | 0u32).to_le_bytes()); // dwFileVersionMS (4.0)
+    ffi.extend_from_slice(&((4u32 << 16) | 1u32).to_le_bytes()); // dwFileVersionMS (4.1)
     ffi.extend_from_slice(&((0u32 << 16) | 0u32).to_le_bytes()); // dwFileVersionLS (0.0)
-    ffi.extend_from_slice(&((4u32 << 16) | 0u32).to_le_bytes()); // dwProductVersionMS (4.0)
+    ffi.extend_from_slice(&((4u32 << 16) | 1u32).to_le_bytes()); // dwProductVersionMS (4.1)
     ffi.extend_from_slice(&((0u32 << 16) | 0u32).to_le_bytes()); // dwProductVersionLS (0.0)
     ffi.extend_from_slice(&0x0000_003Fu32.to_le_bytes()); // dwFileFlagsMask
     ffi.extend_from_slice(&0x0000_0000u32.to_le_bytes()); // dwFileFlags

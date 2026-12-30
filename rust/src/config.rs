@@ -81,6 +81,7 @@ pub enum Zona {
     ColorDibujo(usize),
     Resaltador,
     ResaltadorBoton,
+    EnVivo(usize),
 }
 
 impl Zona {
@@ -615,7 +616,8 @@ impl Config {
         let (mw, mh) = Pintor::tam_muestra(26.0, true);
         let (rmw, rmh) = Pintor::tam_muestra(22.0, false);
         let res_h = l14.max(rmh.max(e(28.0)));
-        let dib_h = g * 2 + tt + arriba + l14 + l13 + e(6.0) + mh + e(10.0) + res_h + desl_h(10.0) + abajo;
+        let dib_h = g * 2 + tt + arriba + l14 + l13 + e(6.0) + mh + e(10.0) + res_h + desl_h(10.0)
+            + e(10.0) + l14 + e(6.0) + e(32.0) + e(6.0) + l13 + abajo;
         let lupa_h = g * 2 + tt + arriba + l14 + e(6.0) + e(32.0) + e(6.0) + l13 + abajo;
 
         // Puntero láser
@@ -697,7 +699,18 @@ impl Config {
         l.boton(rmx + rmw + e(8.0), rcy - e(28.0) / 2, "Cambiar", Estilo::Enlace, 28.0, 14.0, None, Zona::ResaltadorBoton);
         cy += res_h;
         let t = format!("{} px", aj.grosor);
-        l.deslizador(bx, cy, bw, 10.0, "Grosor al abrir", aj.grosor, &t, Desl::Grosor);
+        cy = l.deslizador(bx, cy, bw, 10.0, "Grosor al abrir", aj.grosor, &t, Desl::Grosor);
+        cy += e(10.0);
+        l.pt.texto(bx + 3, cy + 3, "Mientras dibujas, la pantalla", f14, p.tinta2, H::Izq);
+        cy += l14 + e(6.0);
+        l.segmentado(bx, cy, &["Se queda quieta", "Sigue en vivo"], aj.dibujo_en_vivo as usize, Zona::EnVivo);
+        cy += e(32.0) + e(6.0);
+        let t = if aj.dibujo_en_vivo {
+            "Los videos siguen y la rueda funciona."
+        } else {
+            "Dibujas sobre una foto de la pantalla."
+        };
+        l.pt.texto(bx + 3, cy + 3, t, f13, p.gris, H::Izq);
 
         // Lupa
         let ly = y + dib_h + e(14.0);
@@ -733,8 +746,10 @@ impl Config {
                     ("+  -", "grosor"),
                     ("P H R F B", "herramienta"),
                     ("Ctrl+Z", "deshacer"),
+                    ("Ctrl+Y", "rehacer"),
                     ("Supr", "borrar todo"),
                     ("Ctrl+S", "guardar una foto"),
+                    ("Rueda", "en vivo, mueve lo de abajo"),
                     ("Esc", "volver al mouse"),
                 ],
             ),
@@ -1048,7 +1063,7 @@ impl App {
         }
     }
 
-    fn config_repintar(&self) {
+    pub fn config_repintar(&self) {
         if let Some(c) = &self.config {
             c.repintar();
         }
@@ -1315,6 +1330,7 @@ impl App {
                 self.aj.guardar();
                 self.config_tema_cambio();
             }
+            Zona::EnVivo(i) => self.poner_en_vivo(i == 1),
             Zona::Zoom(i) => {
                 self.aj.zoom_inicial = 2 + i as i32;
                 self.aj.guardar();

@@ -5,7 +5,7 @@ PunteroDidactico es de Samuel Zapata Jurado y se distribuye bajo la licencia MIT
 de terceros con licencias permisivas, cuyos textos completos están en la carpeta
 `licencias/`.
 
-## Piezas incluidas en PunteroDidactico 4.0 (Rust)
+## Piezas incluidas en PunteroDidactico 4.1 (Rust)
 
 | Pieza | Uso en la aplicación | Licencia | Texto |
 |---|---|---|---|

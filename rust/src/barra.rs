@@ -32,10 +32,11 @@ pub const CLASE_MENU: &str = "PunteroDidacticoMenu";
 pub const CLASE_CAPA: &str = "PunteroDidacticoCapa";
 
 pub const HERRAMIENTAS: [&str; 7] = ["laser", "pen", "highlight", "rect", "arrow", "eraser", "zoom"];
-const ORDEN: [&str; 15] = [
-    "agarre", "laser", "pen", "highlight", "rect", "arrow", "eraser", "zoom", "sep", "color", "undo", "clear", "sep",
+const ORDEN: [&str; 17] = [
+    "agarre", "laser", "pen", "highlight", "rect", "arrow", "eraser", "zoom", "sep", "modo", "color", "undo", "redo", "clear", "sep",
     "config", "ocultar",
 ];
+const B_VIVO: &str = "#7EE2A8"; // el botón de modo cuando está en vivo
 const SOMBRA: f32 = 14.0; // margen para la sombra, en pixeles de diseño
 
 pub fn titulo(clave: &str) -> &'static str {
@@ -49,6 +50,7 @@ pub fn titulo(clave: &str) -> &'static str {
         "zoom" => "Lupa",
         "color" => "Color y grosor",
         "undo" => "Deshacer",
+        "redo" => "Rehacer",
         "clear" => "Borrar todo",
         "config" => "Configuración",
         "ocultar" => "Esconder la barra",
@@ -74,6 +76,24 @@ fn tamanos(t: &str) -> (f32, f32) {
     }
 }
 
+/// Lo que ocupa la barra a lo largo, con botones de lado b.
+fn largo_total(b: i32) -> i32 {
+    let botones = ORDEN.iter().filter(|k| !matches!(**k, "agarre" | "sep" | "ocultar")).count() as i32;
+    let seps = ORDEN.iter().filter(|k| **k == "sep").count() as i32;
+    let ocultar = (b as f32 * 0.82) as i32;
+    e(8.0) * 2 + e(1.0) + e(18.0) + e(9.0) * seps + e(4.0) * (ORDEN.len() as i32 - 1) + b * botones + ocultar
+}
+
+/// En pantallas bajas (un portátil de 1080 con escala de 150 %) la barra
+/// entera no cabría: los botones se achican lo necesario.
+fn que_quepa(b: i32, ic: i32, pantalla: i32) -> (i32, i32) {
+    let mut n = b;
+    while n > e(20.0) && largo_total(n) > pantalla - e(16.0) {
+        n -= 1;
+    }
+    (n, ic * n / b)
+}
+
 type Caja = (i32, i32, i32, i32);
 
 /// Lo que la barra necesita saber de la app para pintarse.
@@ -82,6 +102,8 @@ pub struct Estado<'a> {
     pub color: &'a str,
     pub herramienta: Option<&'a str>,
     pub hay_dibujo: bool,
+    pub puede_deshacer: bool,
+    pub puede_rehacer: bool,
     pub menu_abierto: bool,
 }
 
@@ -159,7 +181,8 @@ impl Barra {
 
     fn medidas(aj: &Ajustes) -> (i32, i32) {
         let (b, ic) = tamanos(&aj.barra_tam);
-        (e(b), e(ic))
+        let (sw, sh) = win::pantalla();
+        que_quepa(e(b), e(ic), if Barra::vertical(aj) { sh } else { sw })
     }
 
     /// Calcula la caja de cada botón dentro de la imagen.
@@ -249,7 +272,12 @@ impl Barra {
                 continue;
             }
             let activo = Some(clave) == est.herramienta || (clave == "color" && est.menu_abierto);
-            let apagado = (clave == "undo" || clave == "clear") && !est.hay_dibujo;
+            let apagado = match clave {
+                "undo" => !est.puede_deshacer,
+                "redo" => !est.puede_rehacer,
+                "clear" => !est.hay_dibujo,
+                _ => false,
+            };
             let fondo = if activo && clave != "color" {
                 Some(d::B_ACTIVO)
             } else if (Some(clave) == self.encima && !apagado) || (clave == "color" && activo) {
@@ -275,10 +303,17 @@ impl Barra {
                 }
                 continue;
             }
-            let nombre = if clave == "ocultar" { format!("ocultar_{lado}") } else { clave.to_string() };
+            let nombre = match clave {
+                "ocultar" => format!("ocultar_{lado}"),
+                "modo" if aj.dibujo_en_vivo => "modo_vivo".to_string(),
+                "modo" => "modo_quieta".to_string(),
+                _ => clave.to_string(),
+            };
             let mut tinta = if activo { "#FFFFFF" } else if apagado { d::B_APAGADO } else { d::B_TINTA };
             if clave == "ocultar" {
                 tinta = d::B_GRIS;
+            } else if clave == "modo" && aj.dibujo_en_vivo {
+                tinta = B_VIVO;
             }
             let tam = if clave == "ocultar" { (ic as f32 * 0.9) as i32 } else { ic };
             let p = self.pieza(format!("ic{nombre}{tam}{tinta}"), || d::dibujar_icono(&nombre, tam, tinta, 1.8)).clone();
@@ -509,6 +544,8 @@ impl App {
             color: &self.color,
             herramienta: self.herramienta_activa(),
             hay_dibujo: self.dibujo_abierto(),
+            puede_deshacer: self.dibujo.as_ref().is_some_and(|a| a.puede_deshacer()),
+            puede_rehacer: self.dibujo.as_ref().is_some_and(|a| a.puede_rehacer()),
             menu_abierto: self.barra.menu.abierto,
         };
         self.barra.pintar(&est);
@@ -601,7 +638,12 @@ impl App {
         let junto = self.barra.caja_de(clave);
         let atajo = atajo_de(clave).map(|a| self.aj.atajo(a).to_string()).filter(|s| !s.is_empty());
         let lado = self.aj.lado().to_string();
-        self.barra.globo.mostrar(titulo(clave), atajo.as_deref(), junto, &lado);
+        let texto = match clave {
+            "modo" if self.aj.dibujo_en_vivo => "Al dibujar: en vivo",
+            "modo" => "Al dibujar: pantalla quieta",
+            _ => titulo(clave),
+        };
+        self.barra.globo.mostrar(texto, atajo.as_deref(), junto, &lado);
     }
 
     pub fn barra_msg(&mut self, msg: u32, _w: WPARAM, l: LPARAM) -> Option<LRESULT> {
@@ -717,7 +759,14 @@ impl App {
                         self.abrir_menu();
                     }
                 }
+                "modo" => {
+                    self.poner_en_vivo(!self.aj.dibujo_en_vivo);
+                    // El globo dice de una vez cómo quedó.
+                    self.barra.globo_para = Some("modo");
+                    self.mostrar_globo();
+                }
                 "undo" => self.deshacer(),
+                "redo" => self.rehacer(),
                 "clear" => self.borrar_todo(),
                 "config" => {
                     self.cerrar_menu();
@@ -777,6 +826,32 @@ impl App {
             if g != self.grosor {
                 self.elegir_grosor(g);
                 self.pintar_menu();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod pruebas {
+    use super::*;
+
+    #[test]
+    fn la_barra_cabe_en_pantallas_bajas() {
+        let mut aj = Ajustes::de_fabrica();
+        let mut barra = Barra::nueva();
+        for lado in ["derecha", "arriba"] {
+            aj.barra_lado = lado.into();
+            let (w, h) = barra.armar(&aj);
+            assert_eq!(w.max(h), largo_total(Barra::medidas(&aj).0), "la cuenta es la de la barra de verdad");
+        }
+        for tam in ["pequeno", "normal", "grande"] {
+            let (b, ic) = tamanos(tam);
+            let (b, ic) = (e(b), e(ic));
+            assert_eq!(que_quepa(b, ic, 5000), (b, ic), "si hay espacio no cambia");
+            for alto in [e(1080.0), e(768.0), e(720.0), e(600.0)] {
+                let (n, i) = que_quepa(b, ic, alto);
+                assert!(largo_total(n) <= alto, "{tam} en {alto}: {}", largo_total(n));
+                assert!(n >= e(28.0) && i >= e(12.0), "{tam} en {alto}: quedó de {n} e icono de {i}");
             }
         }
     }

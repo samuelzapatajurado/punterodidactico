@@ -1,12 +1,20 @@
 //! Dibujar sobre la pantalla: marcador, resaltador, rectángulo, flecha y
 //! borrador.
 //!
-//! Se trabaja sobre una foto de la pantalla tomada al abrirlo: es lo que
-//! permite dibujar encima de cualquier programa sin tocarlo. Hay dos imágenes
-//! del tamaño de la pantalla: la foto (que no cambia) y la que se ve (foto
-//! más trazos). Cada trazo se guarda como figura, no como pixeles: deshacer
-//! o borrar es volver a pintar desde la foto. Mientras se dibuja solo se
-//! repinta el pedacito que cambió. Las dos imágenes se sueltan al cerrar.
+//! Hay dos modos, que se eligen en Configuración:
+//!
+//! - Pantalla quieta: se trabaja sobre una foto de la pantalla tomada al
+//!   abrirlo. Hay dos imágenes del tamaño de la pantalla: la foto (que no
+//!   cambia) y la que se ve (foto más trazos).
+//! - En vivo: no hay foto. La ventana es una capa con transparencia por
+//!   pixel, y lo de abajo se sigue viendo y moviendo. Donde no hay trazos va
+//!   VELO, que es casi invisible: con transparencia total, Windows le
+//!   pasaría los clics al programa de abajo y no se podría dibujar. Como una
+//!   capa no puede teñir lo de abajo, el resaltador va semitransparente.
+//!
+//! Cada trazo se guarda como figura, no como pixeles: deshacer o borrar es
+//! volver a pintar desde el fondo. Mientras se dibuja solo se repinta el
+//! pedacito que cambió. Las imágenes se sueltan al cerrar.
 //!
 //! Las imágenes van en el orden de bytes de Windows (B, G, R, A); por eso los
 //! colores se le pasan a tiny-skia con el rojo y el azul cambiados.
@@ -19,7 +27,7 @@ use tiny_skia::{
 };
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, ReleaseCapture, SetCapture, VK_CONTROL, VK_DELETE, VK_ESCAPE};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, ReleaseCapture, SetCapture, VK_CONTROL, VK_DELETE, VK_ESCAPE, VK_SHIFT};
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::app::{con_app, correr_despues, App, T_DIBUJO_AVISO, WM_APP_SUBIR};
@@ -28,11 +36,17 @@ use crate::capa::Capa;
 use crate::dibujo::{self as d, e, Parte};
 use crate::laser::{self, PRINCIPAL};
 use crate::letras::{self, Letra, H, V};
+use crate::paso;
 use crate::win::{self, Dib};
 
 pub const CLASE: &str = "PunteroDidacticoDibujo";
 
 type Caja = (i32, i32, i32, i32);
+
+/// El fondo en vivo (B, G, R, A): negro con 1/255 de opacidad.
+const VELO: [u8; 4] = [0, 0, 0, 1];
+/// Opacidad del resaltador en vivo.
+const RESALTADO_VIVO: u8 = 110;
 
 pub fn nombre_herramienta(h: &str) -> &'static str {
     match h {
@@ -57,6 +71,110 @@ struct Trazo {
     forma: Forma,
     color: (u8, u8, u8),
     ancho: f32,
+}
+
+/// Algo que se hizo y se puede deshacer.
+enum Hecho {
+    Puso,
+    /// Dónde estaba cada trazo en el momento de quitarlo, en ese orden.
+    Quito(Vec<(usize, Trazo)>),
+}
+
+/// Algo que se deshizo y se puede rehacer.
+enum Deshecho {
+    Poner(Trazo),
+    Quitar(Vec<usize>),
+}
+
+/// Los trazos que se ven y los pasos para ir hacia atrás o hacia adelante.
+/// Poner un trazo, una pasada del borrador y borrar todo son un paso cada uno.
+#[derive(Default)]
+struct Historia {
+    trazos: Vec<Trazo>,
+    hechos: Vec<Hecho>,
+    deshechos: Vec<Deshecho>,
+    /// Lo que quite el borrador se suma al último paso.
+    misma_pasada: bool,
+}
+
+impl Historia {
+    fn poner(&mut self, t: Trazo) {
+        self.trazos.push(t);
+        self.hechos.push(Hecho::Puso);
+        self.deshechos.clear();
+        self.misma_pasada = false;
+    }
+
+    /// Quita los trazos que cumplan. Devuelve si quitó alguno.
+    fn quitar(&mut self, cual: impl Fn(&Trazo) -> bool) -> bool {
+        let mut idos = Vec::new();
+        let mut i = 0;
+        while i < self.trazos.len() {
+            if cual(&self.trazos[i]) {
+                idos.push((i, self.trazos.remove(i)));
+            } else {
+                i += 1;
+            }
+        }
+        if idos.is_empty() {
+            return false;
+        }
+        self.deshechos.clear();
+        match self.hechos.last_mut() {
+            Some(Hecho::Quito(v)) if self.misma_pasada => v.extend(idos),
+            _ => self.hechos.push(Hecho::Quito(idos)),
+        }
+        self.misma_pasada = true;
+        true
+    }
+
+    /// Lo próximo que se quite es un paso aparte.
+    fn otra_pasada(&mut self) {
+        self.misma_pasada = false;
+    }
+
+    fn borrar_todo(&mut self) -> bool {
+        self.otra_pasada();
+        let habia = self.quitar(|_| true);
+        self.otra_pasada();
+        habia
+    }
+
+    fn deshacer(&mut self) -> bool {
+        self.otra_pasada();
+        match self.hechos.pop() {
+            None => return false,
+            Some(Hecho::Puso) => {
+                if let Some(t) = self.trazos.pop() {
+                    self.deshechos.push(Deshecho::Poner(t));
+                }
+            }
+            Some(Hecho::Quito(idos)) => {
+                let donde = idos.iter().map(|(i, _)| *i).collect();
+                for (i, t) in idos.into_iter().rev() {
+                    self.trazos.insert(i, t);
+                }
+                self.deshechos.push(Deshecho::Quitar(donde));
+            }
+        }
+        true
+    }
+
+    fn rehacer(&mut self) -> bool {
+        self.otra_pasada();
+        match self.deshechos.pop() {
+            None => return false,
+            Some(Deshecho::Poner(t)) => {
+                self.trazos.push(t);
+                self.hechos.push(Hecho::Puso);
+            }
+            Some(Deshecho::Quitar(donde)) => {
+                let idos = donde.into_iter().map(|i| (i, self.trazos.remove(i))).collect();
+                self.hechos.push(Hecho::Quito(idos));
+            }
+        }
+        true
+    }
 }
 
 /// Color de la pantalla de Windows (B, G, R) para tiny-skia.
@@ -104,13 +222,14 @@ impl Trazo {
         ((c.0 - r).floor() as i32, (c.1 - r).floor() as i32, (c.2 + r).ceil() as i32, (c.3 + r).ceil() as i32)
     }
 
-    fn dibujar(&self, pm: &mut PixmapMut, t: Transform) {
-        let col = color_bgr(self.color, 255);
+    /// vivo: sobre la capa transparente, donde no hay foto que teñir.
+    fn dibujar(&self, pm: &mut PixmapMut, t: Transform, vivo: bool) {
+        let col = color_bgr(self.color, if vivo && self.es_resaltado() { RESALTADO_VIVO } else { 255 });
         let mut paint = d::pintura(col);
         let redondo = Stroke { width: self.ancho, line_cap: LineCap::Round, line_join: LineJoin::Round, ..Stroke::default() };
         match &self.forma {
             Forma::Linea(p) | Forma::Resaltado(p) => {
-                if self.es_resaltado() {
+                if self.es_resaltado() && !vivo {
                     // Tiñe lo de abajo, como un resaltador de verdad: el texto
                     // se sigue leyendo. Es una sola figura, así que donde el
                     // trazo se cruza consigo mismo no se oscurece dos veces.
@@ -200,11 +319,12 @@ fn unir(a: Option<Caja>, b: Caja) -> Option<Caja> {
 pub struct Anotacion {
     pub hwnd: HWND,
     pub herramienta: &'static str,
-    foto: Dib,
+    /// None: en vivo.
+    foto: Option<Dib>,
     vista: Dib,
     sw: i32,
     sh: i32,
-    pila: Vec<Trazo>,
+    historia: Historia,
     actual: Option<Trazo>,
     inicio: Option<(f32, f32)>,
     ultimo: (f32, f32),
@@ -213,6 +333,14 @@ pub struct Anotacion {
     caja_boton: Caja,
     aviso: Option<Capa>,
     cursor_borrador: HCURSOR,
+}
+
+/// Llena `dst` con el fondo: la foto desde el byte `o`, o el velo.
+fn poner_fondo(dst: &mut [u8], foto: Option<&Dib>, o: usize) {
+    match foto {
+        Some(f) => dst.copy_from_slice(&f.bytes_ref()[o..o + dst.len()]),
+        None => dst.chunks_exact_mut(4).for_each(|p| p.copy_from_slice(&VELO)),
+    }
 }
 
 fn cursor_borrador() -> HCURSOR {
@@ -249,14 +377,16 @@ fn cursor_borrador() -> HCURSOR {
 }
 
 impl Anotacion {
-    fn nueva(herramienta: &'static str, foto: Dib) -> Option<Anotacion> {
-        let (sw, sh) = (foto.w, foto.h);
+    /// Con foto: pantalla quieta. Sin foto: en vivo.
+    fn nueva(herramienta: &'static str, foto: Option<Dib>) -> Option<Anotacion> {
+        let (sw, sh) = foto.as_ref().map(|f| (f.w, f.h)).unwrap_or_else(win::pantalla);
         let mut vista = Dib::nuevo(sw, sh)?;
-        vista.bytes().copy_from_slice(foto.bytes_ref());
+        poner_fondo(vista.bytes(), foto.as_ref(), 0);
         let c = win::w(CLASE);
+        let capa = if foto.is_none() { WS_EX_LAYERED } else { 0 };
         let hwnd = unsafe {
             CreateWindowExW(
-                WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+                WS_EX_TOPMOST | WS_EX_TOOLWINDOW | capa,
                 c.as_ptr(),
                 null(),
                 WS_POPUP,
@@ -270,14 +400,14 @@ impl Anotacion {
                 null(),
             )
         };
-        Some(Anotacion {
+        let a = Anotacion {
             hwnd,
             herramienta,
             foto,
             vista,
             sw,
             sh,
-            pila: Vec::new(),
+            historia: Historia::default(),
             actual: None,
             inicio: None,
             ultimo: (0.0, 0.0),
@@ -286,11 +416,64 @@ impl Anotacion {
             caja_boton: (0, 0, 0, 0),
             aviso: None,
             cursor_borrador: cursor_borrador(),
-        })
+        };
+        if a.en_vivo() {
+            // La capa necesita su imagen antes de mostrarse.
+            a.entregar_capa(None);
+        }
+        Some(a)
+    }
+
+    /// Hay un trazo a medio hacer.
+    pub fn dibujando(&self) -> bool {
+        self.inicio.is_some()
+    }
+
+    pub fn en_vivo(&self) -> bool {
+        self.foto.is_none()
+    }
+
+    /// Le pasa a Windows lo que cambió de la imagen (sin caja: toda).
+    fn entregar_capa(&self, c: Option<Caja>) {
+        let sucio = c.map(|c| RECT { left: c.0.max(0), top: c.1.max(0), right: c.2.min(self.sw), bottom: c.3.min(self.sh) });
+        if sucio.is_some_and(|r| r.right <= r.left || r.bottom <= r.top) {
+            return;
+        }
+        let origen = POINT { x: 0, y: 0 };
+        let tam = SIZE { cx: self.sw, cy: self.sh };
+        let mezcla = BLENDFUNCTION {
+            BlendOp: AC_SRC_OVER as u8,
+            BlendFlags: 0,
+            SourceConstantAlpha: 255,
+            AlphaFormat: AC_SRC_ALPHA as u8,
+        };
+        let info = UPDATELAYEREDWINDOWINFO {
+            cbSize: std::mem::size_of::<UPDATELAYEREDWINDOWINFO>() as u32,
+            hdcDst: null_mut(),
+            pptDst: &origen,
+            psize: &tam,
+            hdcSrc: self.vista.dc,
+            pptSrc: &origen,
+            crKey: 0,
+            pblend: &mezcla,
+            dwFlags: ULW_ALPHA,
+            prcDirty: sucio.as_ref().map_or(null(), |r| r as *const RECT),
+        };
+        unsafe {
+            UpdateLayeredWindowIndirect(self.hwnd, &info);
+        }
     }
 
     pub fn hay_algo(&self) -> bool {
-        !self.pila.is_empty()
+        !self.historia.trazos.is_empty()
+    }
+
+    pub fn puede_deshacer(&self) -> bool {
+        !self.historia.hechos.is_empty()
+    }
+
+    pub fn puede_rehacer(&self) -> bool {
+        !self.historia.deshechos.is_empty()
     }
 
     pub fn subir_pastilla(&self) {
@@ -317,6 +500,7 @@ impl Anotacion {
         partes.push(Parte::Sep);
         partes.push(Parte::Tecla("1-6", "color"));
         partes.push(Parte::Tecla("Ctrl+Z", "deshacer"));
+        partes.push(Parte::Tecla("Ctrl+Y", "rehacer"));
         partes.push(Parte::Tecla("Supr", "borrar todo"));
         partes.push(Parte::Tecla("Ctrl+S", "guardar foto"));
         let (im, (x, y), caja) = d::pastilla(self.sw, &partes, ("Volver al mouse", "Esc"));
@@ -331,6 +515,11 @@ impl Anotacion {
 
     // ---------------------------------------------------------- pintar
     fn invalidar(&self, c: Option<Caja>) {
+        if self.en_vivo() {
+            // Las capas no reciben WM_PAINT: se les entrega la imagen.
+            self.entregar_capa(c);
+            return;
+        }
         unsafe {
             match c {
                 None => InvalidateRect(self.hwnd, null(), 0),
@@ -341,20 +530,21 @@ impl Anotacion {
 
     fn trazos_en_orden(&self) -> impl Iterator<Item = &Trazo> {
         // El resaltador va debajo de lo demás que se haya dibujado.
-        let todos = || self.pila.iter().chain(self.actual.iter());
+        let todos = || self.historia.trazos.iter().chain(self.actual.iter());
         todos().filter(|t| t.es_resaltado()).chain(todos().filter(|t| !t.es_resaltado()))
     }
 
-    /// Vuelve a pintar desde la foto. Sin caja: toda la pantalla.
+    /// Vuelve a pintar desde el fondo. Sin caja: toda la pantalla.
     fn recomponer(&mut self, caja: Option<Caja>) {
+        let vivo = self.en_vivo();
         let (sw, sh) = (self.sw, self.sh);
         match caja {
             None => {
-                self.vista.bytes().copy_from_slice(self.foto.bytes_ref());
+                poner_fondo(self.vista.bytes(), self.foto.as_ref(), 0);
                 let trazos: Vec<Trazo> = self.trazos_en_orden().cloned().collect();
                 if let Some(mut pm) = PixmapMut::from_bytes(self.vista.bytes(), sw as u32, sh as u32) {
                     for t in &trazos {
-                        t.dibujar(&mut pm, Transform::identity());
+                        t.dibujar(&mut pm, Transform::identity(), vivo);
                     }
                 }
                 self.invalidar(None);
@@ -366,12 +556,11 @@ impl Anotacion {
                 }
                 let (w, h) = ((x1 - x0) as usize, (y1 - y0) as usize);
                 let Some(mut tmp) = Pixmap::new(w as u32, h as u32) else { return };
-                let foto = self.foto.bytes_ref();
                 {
                     let t = tmp.data_mut();
                     for fila in 0..h {
                         let o = ((y0 as usize + fila) * sw as usize + x0 as usize) * 4;
-                        t[fila * w * 4..(fila + 1) * w * 4].copy_from_slice(&foto[o..o + w * 4]);
+                        poner_fondo(&mut t[fila * w * 4..(fila + 1) * w * 4], self.foto.as_ref(), o);
                     }
                 }
                 let tr = Transform::from_translate(-x0 as f32, -y0 as f32);
@@ -380,7 +569,7 @@ impl Anotacion {
                     if b.2 < x0 || b.0 > x1 || b.3 < y0 || b.1 > y1 {
                         continue;
                     }
-                    t.dibujar(&mut tmp.as_mut(), tr);
+                    t.dibujar(&mut tmp.as_mut(), tr, vivo);
                 }
                 let vista = self.vista.bytes();
                 let t = tmp.data();
@@ -398,7 +587,9 @@ impl Anotacion {
             let mut ps: PAINTSTRUCT = std::mem::zeroed();
             let hdc = BeginPaint(self.hwnd, &mut ps);
             let r = ps.rcPaint;
-            BitBlt(hdc, r.left, r.top, r.right - r.left, r.bottom - r.top, self.vista.dc, r.left, r.top, SRCCOPY);
+            if !self.en_vivo() {
+                BitBlt(hdc, r.left, r.top, r.right - r.left, r.bottom - r.top, self.vista.dc, r.left, r.top, SRCCOPY);
+            }
             EndPaint(self.hwnd, &ps);
         }
     }
@@ -410,9 +601,7 @@ impl Anotacion {
 
     fn borrar_en(&mut self, x: f32, y: f32, grosor: i32) -> bool {
         let r = (e(6.0) + e(grosor as f32) * 2) as f32;
-        let antes = self.pila.len();
-        self.pila.retain(|t| !t.tocado(x, y, r));
-        if self.pila.len() != antes {
+        if self.historia.quitar(|t| t.tocado(x, y, r)) {
             self.recomponer(None);
             true
         } else {
@@ -420,14 +609,36 @@ impl Anotacion {
         }
     }
 
+    /// En vivo no hay foto: se toma una de lo que se ve ahora y los trazos se
+    /// pintan encima, con el resaltador tiñendo como siempre. La capa y la
+    /// pastilla no salen en ella (ver foto_de_pantalla).
+    fn componer_en_vivo(&self) -> Option<Dib> {
+        let mut f = Dib::foto_de_pantalla()?;
+        let (w, h) = (f.w as u32, f.h as u32);
+        let mut pm = PixmapMut::from_bytes(f.bytes(), w, h)?;
+        for t in self.trazos_en_orden() {
+            t.dibujar(&mut pm, Transform::identity(), false);
+        }
+        Some(f)
+    }
+
     /// Guarda la foto con lo dibujado (sin la pastilla) en la carpeta de
     /// fotos. Devuelve el texto para avisar.
     fn guardar(&mut self, carpeta: &str) -> String {
         let carpeta = std::path::PathBuf::from(carpeta);
         let nombre = format!("anotacion_{}.png", ahora_para_nombre());
-        let (sw, sh) = (self.sw as u32, self.sh as u32);
+        let compuesta = if self.en_vivo() {
+            match self.componer_en_vivo() {
+                Some(f) => Some(f),
+                None => return "No se pudo guardar la foto (memoria)".into(),
+            }
+        } else {
+            None
+        };
+        let imagen = compuesta.as_ref().unwrap_or(&self.vista);
+        let (sw, sh) = (imagen.w as u32, imagen.h as u32);
         let Some(mut pm) = Pixmap::new(sw, sh) else { return "No se pudo guardar la foto (memoria)".into() };
-        for (dst, src) in pm.data_mut().chunks_exact_mut(4).zip(self.vista.bytes_ref().chunks_exact(4)) {
+        for (dst, src) in pm.data_mut().chunks_exact_mut(4).zip(imagen.bytes_ref().chunks_exact(4)) {
             dst[0] = src[2];
             dst[1] = src[1];
             dst[2] = src[0];
@@ -485,6 +696,7 @@ unsafe extern "system" fn proc_dibujo(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> 
         WM_ACTIVATE => {
             // Al activarse queda encima de la barra: que la barra suba otra vez.
             PostMessageW(PRINCIPAL.load(Ordering::Relaxed) as HWND, WM_APP_SUBIR, 0, 0);
+            paso::avisar_foco();
         }
         _ => {}
     }
@@ -505,7 +717,12 @@ pub fn registrar() {
 // ----------------------------------------------------------------------
 impl App {
     pub fn abrir_dibujo(&mut self, h: &'static str) {
-        let Some(foto) = Dib::foto_de_pantalla() else { return };
+        let foto = if self.aj.dibujo_en_vivo {
+            None
+        } else {
+            let Some(f) = Dib::foto_de_pantalla() else { return };
+            Some(f)
+        };
         let Some(mut a) = Anotacion::nueva(h, foto) else { return };
         laser::CAPA_ABIERTA.store(true, Ordering::Relaxed);
         a.pintar_pastilla(&self.color, &self.aj.color_resaltador, self.grosor);
@@ -513,9 +730,44 @@ impl App {
             ShowWindow(a.hwnd, SW_SHOW);
         }
         win::al_frente(a.hwnd);
-        let hwnd = a.hwnd;
         self.dibujo = Some(a);
-        let _ = hwnd;
+        self.subir_flotantes();
+        self.ajustar_paso();
+    }
+
+    /// Cambia entre pantalla quieta y en vivo. Si hay un dibujo abierto, el
+    /// cambio se ve al momento y los trazos se conservan.
+    pub fn poner_en_vivo(&mut self, vivo: bool) {
+        self.aj.dibujo_en_vivo = vivo;
+        self.aj.guardar();
+        if self.dibujo.as_ref().is_some_and(|a| a.en_vivo() != vivo) {
+            self.cambiar_fondo(vivo);
+        }
+        self.barra_cambio();
+        self.config_repintar();
+    }
+
+    fn cambiar_fondo(&mut self, vivo: bool) {
+        // La ventana vieja sigue puesta mientras se arma la nueva, para que
+        // no se vea un parpadeo. En la foto no sale (ver foto_de_pantalla).
+        let foto = if vivo {
+            None
+        } else {
+            let Some(f) = Dib::foto_de_pantalla() else { return };
+            Some(f)
+        };
+        let Some(vieja) = self.dibujo.as_mut() else { return };
+        let Some(mut a) = Anotacion::nueva(vieja.herramienta, foto) else { return };
+        a.historia = std::mem::take(&mut vieja.historia);
+        a.recomponer(None);
+        a.pintar_pastilla(&self.color, &self.aj.color_resaltador, self.grosor);
+        unsafe {
+            ShowWindow(a.hwnd, SW_SHOW);
+        }
+        win::al_frente(a.hwnd);
+        let vieja = self.dibujo.replace(a);
+        self.ajustar_paso();
+        drop(vieja);
         self.subir_flotantes();
     }
 
@@ -525,6 +777,7 @@ impl App {
             unsafe {
                 KillTimer(self.principal, T_DIBUJO_AVISO);
             }
+            self.ajustar_paso();
             self.barra_cambio();
             self.soltar_luego(1500);
         }
@@ -560,7 +813,16 @@ impl App {
 
     pub fn deshacer(&mut self) {
         if let Some(a) = self.dibujo.as_mut() {
-            if a.pila.pop().is_some() {
+            if a.historia.deshacer() {
+                a.recomponer(None);
+            }
+        }
+        self.barra_cambio();
+    }
+
+    pub fn rehacer(&mut self) {
+        if let Some(a) = self.dibujo.as_mut() {
+            if a.historia.rehacer() {
                 a.recomponer(None);
             }
         }
@@ -569,8 +831,7 @@ impl App {
 
     pub fn borrar_todo(&mut self) {
         if let Some(a) = self.dibujo.as_mut() {
-            if !a.pila.is_empty() {
-                a.pila.clear();
+            if a.historia.borrar_todo() {
                 a.recomponer(None);
             }
         }
@@ -634,6 +895,7 @@ impl App {
                 a.ultimo = p;
                 a.actual = if h == "rect" || h == "arrow" { None } else { nuevo };
                 if h == "eraser" {
+                    a.historia.otra_pasada();
                     if a.borrar_en(p.0, p.1, grosor) {
                         self.barra_cambio();
                     }
@@ -666,8 +928,9 @@ impl App {
                             let tramo = Trazo { forma: Forma::Linea(vec![ultimo, p]), color: *color, ancho: *ancho };
                             let caja = tramo.caja();
                             let (sw, sh) = (a.sw as u32, a.sh as u32);
+                            let vivo = a.en_vivo();
                             if let Some(mut pm) = PixmapMut::from_bytes(a.vista.bytes(), sw, sh) {
-                                tramo.dibujar(&mut pm, Transform::identity());
+                                tramo.dibujar(&mut pm, Transform::identity(), vivo);
                             }
                             a.invalidar(Some(caja));
                         }
@@ -722,12 +985,16 @@ impl App {
                         Forma::Resaltado(_) => true,
                     };
                     if vale {
-                        a.pila.push(t);
+                        a.historia.poner(t);
                     }
                 }
                 a.inicio = None;
                 self.barra_cambio();
                 self.barra_al_frente();
+                Some(0)
+            }
+            WM_MOUSEWHEEL | WM_MOUSEHWHEEL => {
+                self.paso_rueda(m, w);
                 Some(0)
             }
             WM_CAPTURECHANGED => {
@@ -747,7 +1014,14 @@ impl App {
                 } else if vk == VK_DELETE {
                     self.borrar_todo();
                 } else if ctrl && vk == b'Z' as u16 {
-                    self.deshacer();
+                    // Con Mayús rehace, como en muchos programas.
+                    if unsafe { GetKeyState(VK_SHIFT as i32) } < 0 {
+                        self.rehacer();
+                    } else {
+                        self.deshacer();
+                    }
+                } else if ctrl && vk == b'Y' as u16 {
+                    self.rehacer();
                 } else if ctrl && vk == b'S' as u16 {
                     let carpeta = self.aj.carpeta_fotos.clone();
                     let a = self.dibujo.as_mut().unwrap();
@@ -817,13 +1091,64 @@ pub fn muestra(pm: &mut Pixmap, grosor: i32) {
         },
     ];
     for t in &trazos {
-        t.dibujar(&mut pm.as_mut(), Transform::identity());
+        t.dibujar(&mut pm.as_mut(), Transform::identity(), false);
     }
 }
 
 #[cfg(test)]
 mod pruebas {
     use super::*;
+
+    #[test]
+    fn deshacer_y_rehacer_sirven_para_todo() {
+        // Cada trazo se reconoce por su ancho.
+        let t = |n: i32| Trazo { forma: Forma::Rect((0.0, 0.0), (9.0, 9.0)), color: (0, 0, 0), ancho: n as f32 };
+        let ve = |h: &Historia| h.trazos.iter().map(|t| t.ancho as i32).collect::<Vec<_>>();
+        let mut h = Historia::default();
+        assert!(!h.deshacer() && !h.rehacer(), "sin nada hecho no pasa nada");
+        for n in 1..=5 {
+            h.poner(t(n));
+        }
+        // Una pasada del borrador que quita tres, en dos momentos.
+        h.otra_pasada();
+        assert!(h.quitar(|t| t.ancho == 2.0 || t.ancho == 4.0));
+        assert!(!h.quitar(|t| t.ancho == 9.0));
+        assert!(h.quitar(|t| t.ancho == 1.0));
+        // Otra pasada, un trazo más y borrar todo.
+        h.otra_pasada();
+        assert!(h.quitar(|t| t.ancho == 5.0));
+        h.poner(t(6));
+        assert!(h.borrar_todo());
+        assert!(!h.borrar_todo(), "borrar lo vacío no es un paso");
+        // Del final al comienzo y de vuelta, dos veces.
+        let pasos = [
+            vec![], vec![3, 6], vec![3], vec![3, 5], vec![1, 2, 3, 4, 5], vec![1, 2, 3, 4], vec![1, 2, 3], vec![1, 2], vec![1], vec![],
+        ];
+        for _ in 0..2 {
+            for p in &pasos[1..] {
+                assert!(h.deshacer());
+                assert_eq!(ve(&h), *p);
+            }
+            assert!(!h.deshacer());
+            for p in pasos[..pasos.len() - 1].iter().rev() {
+                assert!(h.rehacer());
+                assert_eq!(ve(&h), *p);
+            }
+            assert!(!h.rehacer());
+        }
+        // Algo nuevo después de deshacer: lo deshecho ya no vuelve.
+        h.deshacer();
+        h.poner(t(7));
+        assert!(!h.rehacer());
+        assert_eq!(ve(&h), [3, 6, 7]);
+        // Deshacer en medio de una pasada: lo que siga es otro paso.
+        h.otra_pasada();
+        h.quitar(|t| t.ancho == 3.0);
+        h.deshacer();
+        h.quitar(|t| t.ancho == 7.0);
+        h.deshacer();
+        assert_eq!(ve(&h), [3, 6, 7]);
+    }
 
     #[test]
     fn borrador_toca_lo_que_debe() {
@@ -846,13 +1171,30 @@ mod pruebas {
         let ida_vuelta =
             Trazo { forma: Forma::Resaltado(vec![(5.0, 10.0), (55.0, 10.0), (5.0, 10.0)]), color: (255, 226, 74), ancho: 10.0 };
         let mut a = pm.clone();
-        ida.dibujar(&mut a.as_mut(), Transform::identity());
+        ida.dibujar(&mut a.as_mut(), Transform::identity(), false);
         let mut b = pm.clone();
-        ida_vuelta.dibujar(&mut b.as_mut(), Transform::identity());
+        ida_vuelta.dibujar(&mut b.as_mut(), Transform::identity(), false);
         let pa = a.pixel(30, 10).unwrap();
         let pb = b.pixel(30, 10).unwrap();
         assert_eq!((pa.red(), pa.green(), pa.blue()), (pb.red(), pb.green(), pb.blue()));
         // y sobre blanco queda del color del resaltador (en B, G, R)
         assert_eq!((pa.red(), pa.green(), pa.blue()), (74, 226, 255));
+    }
+
+    #[test]
+    fn en_vivo_todo_recibe_clics_y_el_resaltador_deja_ver() {
+        let mut datos = vec![0u8; 60 * 20 * 4];
+        poner_fondo(&mut datos, None, 0);
+        let mut pm = PixmapMut::from_bytes(&mut datos, 60, 20).unwrap();
+        let r = Trazo { forma: Forma::Resaltado(vec![(5.0, 10.0), (55.0, 10.0), (5.0, 10.0)]), color: (255, 226, 74), ancho: 8.0 };
+        r.dibujar(&mut pm, Transform::identity(), true);
+        let l = Trazo { forma: Forma::Linea(vec![(30.0, 2.0), (30.0, 18.0)]), color: (255, 0, 0), ancho: 4.0 };
+        l.dibujar(&mut pm, Transform::identity(), true);
+        assert!(datos.chunks_exact(4).all(|p| p[3] >= 1), "un pixel transparente dejaría pasar el clic");
+        assert!(datos.chunks_exact(4).all(|p| p[0] <= p[3] && p[1] <= p[3] && p[2] <= p[3]), "color ya multiplicado");
+        let en = |x: usize, y: usize| &datos[(y * 60 + x) * 4..(y * 60 + x) * 4 + 4];
+        assert!((RESALTADO_VIVO..=RESALTADO_VIVO + 2).contains(&en(15, 10)[3]), "deja ver el texto de abajo");
+        assert_eq!(en(30, 10), &[0, 0, 255, 255], "el marcador va lleno y encima (B, G, R, A)");
+        assert_eq!(en(1, 1), &VELO);
     }
 }

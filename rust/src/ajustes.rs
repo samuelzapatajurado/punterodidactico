@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Map, Value};
 
-pub const VERSION: &str = "4.0";
+pub const VERSION: &str = "4.1";
 /// El mismo que crear_acceso.ps1 le pone al acceso directo.
 pub const ID_APP: &str = "SamuelZapataJurado.PunteroDidactico5";
 
@@ -64,6 +64,7 @@ pub struct Ajustes {
     pub colores: Vec<String>,      // seis
     pub color_resaltador: String,
     pub grosor: i32,
+    pub dibujo_en_vivo: bool,      // dibujar sin congelar la pantalla
     pub zoom_inicial: i32,
 }
 
@@ -118,6 +119,7 @@ impl Ajustes {
                 .collect(),
             color_resaltador: "#FFE24A".into(),
             grosor: 4,
+            dibujo_en_vivo: false,
             zoom_inicial: 2,
         }
     }
@@ -178,6 +180,7 @@ impl Ajustes {
                 "mostrar_barra_al_abrir" => d.mostrar_barra_al_abrir = verdad(v),
                 "barra_transparente" => d.barra_transparente = verdad(v),
                 "estela" => d.estela = verdad(v),
+                "dibujo_en_vivo" => d.dibujo_en_vivo = verdad(v),
                 "laser_tam" | "estela_ms" | "grosor" | "zoom_inicial" => {
                     if v.is_number() || v.is_boolean() {
                         let n = if let Some(b) = v.as_bool() { b as i32 } else { entero(v) };
@@ -250,6 +253,7 @@ impl Ajustes {
         m.insert("colores".into(), json!(self.colores));
         m.insert("color_resaltador".into(), json!(self.color_resaltador));
         m.insert("grosor".into(), json!(self.grosor));
+        m.insert("dibujo_en_vivo".into(), json!(self.dibujo_en_vivo));
         m.insert("zoom_inicial".into(), json!(self.zoom_inicial));
         Value::Object(m)
     }
@@ -490,6 +494,7 @@ mod pruebas {
                  "inventado": 3, "color_resaltador": "#00FF00", "tema": "oscuro"}"##,
         );
         assert_eq!(a.grosor, 7);
+        assert!(!a.dibujo_en_vivo, "un archivo de antes, sin ese ajuste: pantalla quieta");
         assert!(!a.estela);
         assert_eq!(a.laser_color, "#FF3B30");
         assert_eq!(a.colores, f.colores);
@@ -506,6 +511,7 @@ mod pruebas {
         let mut a = Ajustes::de_fabrica();
         a.barra_pos = Some((-12, 300));
         a.grosor = 9;
+        a.dibujo_en_vivo = true;
         a.poner_atajo("quit", "");
         let t = serde_json::to_string_pretty(&a.a_json()).unwrap();
         assert_eq!(Ajustes::desde_texto(&t), a);

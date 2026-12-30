@@ -1,6 +1,6 @@
 [package]
 name = "punterodidactico"
-version = "4.0.0"
+version = "4.1.0"
 edition = "2021"
 authors = ["Samuel Zapata Jurado"]
 description = "Puntero láser, marcador, resaltador, figuras y lupa para dar clase sobre cualquier programa"

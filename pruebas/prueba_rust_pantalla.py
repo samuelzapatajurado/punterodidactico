@@ -140,7 +140,7 @@ try:
         informe.append(linea)
 
     # Menú de color
-    lp = (728 << 16) | 76
+    lp = (812 << 16) | 76
     u32.PostMessageW(barra, WM_LBUTTONDOWN, 1, lp)
     u32.PostMessageW(barra, WM_LBUTTONUP, 0, lp)
     menu = esperar("PunteroDidacticoMenu", p.pid, 1.5)

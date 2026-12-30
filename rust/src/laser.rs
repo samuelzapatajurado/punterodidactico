@@ -20,6 +20,7 @@ use crate::ajustes::Ajustes;
 use crate::barra::CLASE_CAPA;
 use crate::capa::Capa;
 use crate::dibujo::{self as d, e};
+use crate::paso;
 use crate::win::{self, Dib};
 
 pub const WM_APP_RATON: u32 = WM_APP + 1;
@@ -56,7 +57,7 @@ pub fn zona_libre(x: i32, y: i32) -> bool {
         .unwrap_or(false)
 }
 
-fn juntar(x: i32, y: i32) -> u64 {
+pub fn juntar(x: i32, y: i32) -> u64 {
     ((x as u32 as u64) << 32) | (y as u32 as u64)
 }
 
@@ -82,6 +83,12 @@ unsafe extern "system" fn gancho(n: i32, w: WPARAM, l: LPARAM) -> LRESULT {
         let ms = &*(l as *const MSLLHOOKSTRUCT);
         let (x, y) = (ms.pt.x, ms.pt.y);
         let m = w as u32;
+        if paso::activo() {
+            if paso::en_gancho(m, ms) {
+                return 1;
+            }
+            return CallNextHookEx(null_mut(), n, w, l);
+        }
         if ESTELA_ACTIVA.load(Ordering::Relaxed) && !CAPA_ABIERTA.load(Ordering::Relaxed) {
             if m == WM_LBUTTONDOWN && !zona_libre(x, y) {
                 PINTANDO.store(true, Ordering::Relaxed);

@@ -1,9 +1,10 @@
-//! PunteroDidactico 4.0: láser, dibujo sobre la pantalla y lupa para clase.
+//! PunteroDidactico 4.1: láser, dibujo sobre la pantalla y lupa para clase.
 //!
 //! Uso:
 //!   PunteroDidactico.exe            abre la app (una sola copia)
 //!   PunteroDidactico.exe --prueba   sin atajos, sin gancho del mouse y sin
-//!                                   esconder el cursor (para las pruebas)
+//!                                   esconder el cursor (para las pruebas);
+//!                                   con --con-gancho, sí pone el del dibujo
 //!   PunteroDidactico.exe --fotos C  dibuja cada pieza a PNG en la carpeta C,
 //!                                   sin abrir ventanas, y deja resultado.txt
 
@@ -20,6 +21,7 @@ mod fotos;
 mod laser;
 mod letras;
 mod lupa;
+mod paso;
 mod ui;
 mod win;
 
@@ -106,5 +108,5 @@ fn main() {
     if !prueba && ya_hay_otra() {
         return;
     }
-    app::correr(prueba);
+    app::correr(prueba, !prueba || args.iter().any(|a| a == "--con-gancho"));
 }

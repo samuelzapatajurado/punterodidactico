@@ -26,6 +26,7 @@ use crate::config::{self, Config};
 use crate::dibujo::{self as d, e};
 use crate::laser::{self, Estela, Laser, WM_APP_ESTELA, WM_APP_RATON};
 use crate::lupa::{self, Lupa};
+use crate::paso;
 use crate::win;
 
 pub const CLASE_PRINCIPAL: &str = "PunteroDidacticoPrincipal";
@@ -53,6 +54,9 @@ pub enum Despues {
 
 pub struct App {
     pub prueba: bool,
+    /// Si al dibujar en vivo se pone el gancho del mouse.
+    pub con_gancho: bool,
+    pub esc_pedido: bool,
     pub principal: HWND,
     pub aj: Ajustes,
     pub color: String,
@@ -164,6 +168,10 @@ impl App {
         match m {
             WM_HOTKEY => {
                 let id = w as i32;
+                if id == paso::ID_ESC {
+                    self.cerrar_dibujo();
+                    return Some(0);
+                }
                 if let Some((_, accion)) = self.atajos_ids.iter().find(|(i, _)| *i == id) {
                     let accion = *accion;
                     self.manejar(accion);
@@ -178,6 +186,18 @@ impl App {
             }
             WM_APP_SUBIR => {
                 self.subir_flotantes();
+                Some(0)
+            }
+            paso::WM_APP_PASO => {
+                self.paso_msg(w, l);
+                Some(0)
+            }
+            paso::WM_APP_PASO_FIN => {
+                self.paso_fin();
+                Some(0)
+            }
+            paso::WM_APP_FOCO => {
+                self.foco_cambio();
                 Some(0)
             }
             WM_APP_RATON => {
@@ -388,6 +408,9 @@ impl App {
     }
 
     pub fn apagar_laser(&mut self) {
+        if self.laser.is_none() {
+            return; // el gancho puede estar en uso por el dibujo en vivo
+        }
         laser::ESTELA_ACTIVA.store(false, Ordering::Relaxed);
         laser::LASER_ACTIVO.store(false, Ordering::Relaxed);
         laser::apagar_gancho();
@@ -517,7 +540,7 @@ impl App {
 }
 
 /// Arranca la app y atiende mensajes hasta que se cierre.
-pub fn correr(prueba: bool) {
+pub fn correr(prueba: bool, con_gancho: bool) {
     let dpi = unsafe { windows_sys::Win32::UI::HiDpi::GetDpiForSystem() };
     d::fijar_escala(dpi as f32 / 96.0);
 
@@ -540,6 +563,8 @@ pub fn correr(prueba: bool) {
     let aj = Ajustes::cargar();
     let app = App {
         prueba,
+        con_gancho,
+        esc_pedido: false,
         principal,
         color: aj.colores[0].clone(),
         grosor: aj.grosor.clamp(1, 20),

@@ -153,12 +153,12 @@ impl Dib {
     }
 
     /// Foto de la pantalla entera (pantalla principal) a un DIB nuevo, con
-    /// el canal alfa en 255 para poder dibujar encima. Sin CAPTUREBLT, como
-    /// la versión anterior: las ventanas con transparencia (la barra, las
-    /// pastillas, el láser) no salen en la foto, así no quedan repetidas.
+    /// el canal alfa en 255 para poder dibujar encima. Las capas de la app
+    /// (la barra, las pastillas, los trazos en vivo, Configuración) no salen.
     pub fn foto_de_pantalla() -> Option<Dib> {
         let (sw, sh) = pantalla();
         let mut d = Dib::nuevo(sw, sh)?;
+        let _sin_capas = SinCapas::nueva();
         unsafe {
             let pantalla = GetDC(null_mut());
             BitBlt(d.dc, 0, 0, sw, sh, pantalla, 0, 0, SRCCOPY);
@@ -177,6 +177,48 @@ impl Drop for Dib {
             SelectObject(self.dc, self.viejo);
             DeleteObject(self.bmp);
             DeleteDC(self.dc);
+        }
+    }
+}
+
+/// Mientras vive, las ventanas visibles de la app no salen en las fotos de la
+/// pantalla, pero se siguen viendo. No basta con pedir la foto sin
+/// CAPTUREBLT: con las ventanas compuestas de Windows salen igual.
+struct SinCapas(Vec<HWND>);
+
+unsafe extern "system" fn juntar_capa(h: HWND, l: LPARAM) -> BOOL {
+    if IsWindowVisible(h) != 0 {
+        (*(l as *mut Vec<HWND>)).push(h);
+    }
+    1
+}
+
+impl SinCapas {
+    fn nueva() -> SinCapas {
+        use windows_sys::Win32::Graphics::Dwm::DwmFlush;
+        use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+        let mut capas: Vec<HWND> = Vec::new();
+        unsafe {
+            EnumThreadWindows(GetCurrentThreadId(), Some(juntar_capa), &mut capas as *mut _ as LPARAM);
+            // En un Windows sin esta opción (antes de 2004) la llamada falla
+            // y la foto sale con las capas, como antes.
+            capas.retain(|h| SetWindowDisplayAffinity(*h, WDA_EXCLUDEFROMCAPTURE) != 0);
+            if !capas.is_empty() {
+                // Se nota en la foto cuando Windows vuelve a componer.
+                DwmFlush();
+                DwmFlush();
+            }
+        }
+        SinCapas(capas)
+    }
+}
+
+impl Drop for SinCapas {
+    fn drop(&mut self) {
+        for h in &self.0 {
+            unsafe {
+                SetWindowDisplayAffinity(*h, WDA_NONE);
+            }
         }
     }
 }

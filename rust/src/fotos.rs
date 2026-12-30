@@ -69,7 +69,7 @@ pub fn correr(carpeta: &Path) -> i32 {
     // ---------------------------------------------------------- barra
     let mut barra = Barra::nueva();
     let t = Instant::now();
-    let im = barra.imagen(&Estado { aj: &aj, color: &color, herramienta: None, hay_dibujo: false, menu_abierto: false });
+    let im = barra.imagen(&Estado { aj: &aj, color: &color, herramienta: None, hay_dibujo: false, puede_deshacer: false, puede_rehacer: false, menu_abierto: false });
     let primera = ms(t);
     guardar(carpeta, "01_barra_derecha", &im, &mut inf);
 
@@ -77,16 +77,16 @@ pub fn correr(carpeta: &Path) -> i32 {
     for clave in ["laser", "pen", "highlight", "rect", "arrow", "eraser", "zoom", "color", "config"] {
         barra.encima = Some(clave);
         let t = Instant::now();
-        let _ = barra.imagen(&Estado { aj: &aj, color: &color, herramienta: None, hay_dibujo: false, menu_abierto: false });
+        let _ = barra.imagen(&Estado { aj: &aj, color: &color, herramienta: None, hay_dibujo: false, puede_deshacer: false, puede_rehacer: false, menu_abierto: false });
         veces.push(ms(t));
     }
     barra.encima = Some("pen");
-    let im = barra.imagen(&Estado { aj: &aj, color: &color, herramienta: None, hay_dibujo: false, menu_abierto: false });
+    let im = barra.imagen(&Estado { aj: &aj, color: &color, herramienta: None, hay_dibujo: false, puede_deshacer: false, puede_rehacer: false, menu_abierto: false });
     guardar(carpeta, "01b_barra_mouse_en_marcador", &im, &mut inf);
     barra.encima = None;
-    let im = barra.imagen(&Estado { aj: &aj, color: &color, herramienta: Some("laser"), hay_dibujo: false, menu_abierto: false });
+    let im = barra.imagen(&Estado { aj: &aj, color: &color, herramienta: Some("laser"), hay_dibujo: false, puede_deshacer: false, puede_rehacer: false, menu_abierto: false });
     guardar(carpeta, "01c_barra_laser_prendido", &im, &mut inf);
-    let im = barra.imagen(&Estado { aj: &aj, color: "#1E9E5A", herramienta: Some("pen"), hay_dibujo: true, menu_abierto: true });
+    let im = barra.imagen(&Estado { aj: &aj, color: "#1E9E5A", herramienta: Some("pen"), hay_dibujo: true, puede_deshacer: true, puede_rehacer: false, menu_abierto: true });
     guardar(carpeta, "01d_barra_dibujando_menu_abierto", &im, &mut inf);
     let peor = veces.iter().cloned().fold(0.0, f64::max);
     inf.chequeo(peor < 5.0, &format!("repintar la barra al pasar el mouse: {peor:.2} ms el peor (antes ~80 ms)"));
@@ -101,13 +101,15 @@ pub fn correr(carpeta: &Path) -> i32 {
         aj.barra_lado = lado.into();
         aj.barra_tam = tam.into();
         barra.olvidar_piezas();
-        let im = barra.imagen(&Estado { aj: &aj, color: &color, herramienta: None, hay_dibujo: false, menu_abierto: false });
+        let im = barra.imagen(&Estado { aj: &aj, color: &color, herramienta: None, hay_dibujo: false, puede_deshacer: false, puede_rehacer: false, menu_abierto: false });
         let cabe = (im.width() as i32) <= sw && (im.height() as i32) <= sh;
         guardar(carpeta, nombre, &im, &mut inf);
+        aj.dibujo_en_vivo = !aj.dibujo_en_vivo;
         inf.chequeo(cabe, &format!("{nombre} cabe en la pantalla"));
     }
     aj.barra_lado = "derecha".into();
     aj.barra_tam = "normal".into();
+    aj.dibujo_en_vivo = false;
 
     // ---------------------------------------------------------- globo y menú
     let im = d::imagen_globo("Marcador", Some(aj.atajo("pen")));
@@ -147,6 +149,7 @@ pub fn correr(carpeta: &Path) -> i32 {
         Parte::Sep,
         Parte::Tecla("1-6", "color"),
         Parte::Tecla("Ctrl+Z", "deshacer"),
+        Parte::Tecla("Ctrl+Y", "rehacer"),
         Parte::Tecla("Supr", "borrar todo"),
         Parte::Tecla("Ctrl+S", "guardar foto"),
     ];
@@ -209,6 +212,8 @@ pub fn correr(carpeta: &Path) -> i32 {
     for tema in ["claro", "oscuro"] {
         let mut a = aj.clone();
         a.tema = tema.into();
+        // Una con cada opción de «Mientras dibujas, la pantalla».
+        a.dibujo_en_vivo = tema == "oscuro";
         for (s, nombre) in nombres.iter().enumerate() {
             let mut c = config::Config::sin_ventana(s);
             let t = Instant::now();

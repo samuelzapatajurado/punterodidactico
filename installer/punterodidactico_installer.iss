@@ -1,12 +1,12 @@
 ; =============================================================================
-; Inno Setup 6 Installer Script: PunteroDidactico v4.0.0
+; Inno Setup 6 Installer Script: PunteroDidactico v4.1.0
 ; =============================================================================
 ; Autor: Samuel Zapata Jurado
 ; Licencia: MIT (software libre, distribución gratuita)
 ; =============================================================================
 
 #define MyAppName "PunteroDidactico"
-#define MyAppVersion "4.0.0"
+#define MyAppVersion "4.1.0"
 #define MyAppPublisher "Samuel Zapata Jurado"
 #define MyAppURL "https://menteconciencia.com/apps/punterodidactico"
 #define MyAppExeName "PunteroDidactico.exe"
